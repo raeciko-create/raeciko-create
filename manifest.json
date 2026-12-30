@@ -1,0 +1,25 @@
+{
+  "name": "D&D 5e AI Dungeon Master",
+  "short_name": "D&D 5e DM",
+  "description": "Mobile-first D&D 5e tabletop RPG with online Waiting Room, tailored campaign intros, AI/Human DM, full character creator, 18 skill checks, spell slot & ammo tracking, and offline saves.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#120e0b",
+  "theme_color": "#120e0b",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
