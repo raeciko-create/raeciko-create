@@ -1,0 +1,24 @@
+{
+  "name": "D&D 5e AI & Human DM Table",
+  "short_name": "D&D 5e DM",
+  "description": "Play any official D&D 5e campaign with Gemini AI DM or freestyle as a Human DM, across networks, with chat turn indicators and offline session saves.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f1210",
+  "theme_color": "#0f1210",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
