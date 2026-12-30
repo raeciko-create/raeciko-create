@@ -745,13 +745,20 @@
 
       <div>
         <label class="field-label" for="apiKeyInput">Gemini API Key (stored locally in browser)</label>
-        <input class="text-input" id="apiKeyInput" type="password" placeholder="AIza..." autocomplete="off">
+        <div style="display:flex;gap:6px;">
+          <input class="text-input" id="apiKeyInput" type="password" placeholder="AIza..." autocomplete="off">
+          <button class="btn btn-sky btn-sm" id="detectModelsBtn" type="button" style="white-space:nowrap;">Load Models</button>
+        </div>
+        <div class="hint" id="modelDetectHint" style="margin-top:4px;">Tap <strong>Load Models</strong> to fetch the exact Gemini models active on your API key (fixes 404 errors on newer keys).</div>
       </div>
       <div>
         <label class="field-label" for="modelSelect">Gemini Model</label>
         <select class="select-input" id="modelSelect">
-          <option value="gemini-2.5-flash">gemini-2.5-flash (Fast &amp; great for DMing)</option>
-          <option value="gemini-2.5-pro">gemini-2.5-pro (Richer prose &amp; tactics)</option>
+          <option value="gemini-3.8-flash">gemini-3.8-flash (Recommended for new keys)</option>
+          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fast &amp; lightweight)</option>
+          <option value="gemini-3.5-flash">gemini-3.5-flash</option>
+          <option value="gemini-2.5-flash">gemini-2.5-flash (Legacy keys)</option>
+          <option value="gemini-2.5-pro">gemini-2.5-pro (Legacy keys)</option>
         </select>
       </div>
       <button class="btn btn-primary" id="saveSettingsBtn" type="button">Save Settings</button>
@@ -1093,7 +1100,7 @@
   const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   const formatRichText = t => escapeHtml(t).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/\*(.+?)\*/g, '<em>$1</em>').split(/\n{2,}/).map(p => `<p>${p.replace(/\n/g,'<br>')}</p>`).join('');
 
-  let settings = { apiKey: '', model: 'gemini-2.5-flash', useAi: false, relayUrl: '', turnUrl: '', turnUser: '', turnPass: '' };
+  let settings = { apiKey: '', model: 'gemini-3.8-flash', useAi: false, relayUrl: '', turnUrl: '', turnUser: '', turnPass: '' };
   let campaignMode = 'official'; // 'official' | 'freestyle'
   let netMode = 'solo'; // 'solo' | 'pass' | 'host' | 'join'
   let baseScores = null;
@@ -1131,7 +1138,13 @@
   function loadSettings() {
     try { const r = localStorage.getItem(SETTINGS_KEY); if (r) settings = { ...settings, ...JSON.parse(r) }; } catch {}
     $('apiKeyInput').value = settings.apiKey || '';
-    $('modelSelect').value = settings.model || 'gemini-2.5-flash';
+    if (settings.model && !Array.from($('modelSelect').options).some(o => o.value === settings.model)) {
+      const opt = document.createElement('option');
+      opt.value = settings.model;
+      opt.textContent = settings.model;
+      $('modelSelect').prepend(opt);
+    }
+    $('modelSelect').value = settings.model || 'gemini-3.8-flash';
     $('useAiToggle').checked = !!settings.useAi;
     $('relayUrlInput').value = settings.relayUrl || '';
     $('turnUrlInput').value = settings.turnUrl || '';
@@ -2184,9 +2197,62 @@
     return `**${c.name}** moves cautiously through **${getCurrentLocLabel()}** (${state.campaignTitle}). Pick a quick action below, jump chapters from the Character Sheet, or enable **Live Gemini AI DM** in Settings for full lore-rich improvisation.`;
   }
 
-  /* ==================== LIVE GEMINI AI DM (ANY OFFICIAL CAMPAIGN) ==================== */
+  /* ==================== LIVE GEMINI AI DM (AUTO-DETECT & 404 SELF-HEALING) ==================== */
+  function normalizeModelId(name) {
+    return String(name || '').trim().replace(/^models\//i, '');
+  }
+
+  async function fetchAvailableGeminiModels(apiKey) {
+    const key = (apiKey || '').trim();
+    if (!key) throw new Error('Enter an API key first');
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+    if (!res.ok) {
+      let msg = `API ${res.status}`;
+      try { const j = await res.json(); if (j?.error?.message) msg = j.error.message; } catch {}
+      throw new Error(msg);
+    }
+    const data = await res.json();
+    const models = (data.models || [])
+      .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map(m => normalizeModelId(m.name))
+      .filter(id => /^gemini-/i.test(id) && !/embedding|imagen|veo|tts|audio|robotics/i.test(id));
+
+    // Rank newest flash models first for fast, reliable DMing
+    const score = id => {
+      let s = 0;
+      if (/gemini-3\.8-flash/i.test(id)) s += 100;
+      else if (/gemini-3\.5-flash-lite/i.test(id)) s += 95;
+      else if (/gemini-3\.5-flash/i.test(id)) s += 92;
+      else if (/gemini-3/i.test(id)) s += 85;
+      else if (/gemini-2\.5-flash/i.test(id)) s += 60;
+      else if (/gemini-2\.5-pro/i.test(id)) s += 55;
+      if (/flash/i.test(id)) s += 10;
+      if (/preview|exp/i.test(id)) s -= 5;
+      return s;
+    };
+    return [...new Set(models)].sort((a, b) => score(b) - score(a));
+  }
+
+  async function postGeminiGenerate(modelId, apiKey, payload) {
+    const cleanId = normalizeModelId(modelId);
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanId)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) {
+      let errMsg = `API ${res.status}`;
+      try { const j = await res.json(); if (j?.error?.message) errMsg = `API ${res.status}: ${j.error.message}`; } catch {}
+      const err = new Error(errMsg);
+      err.status = res.status;
+      throw err;
+    }
+    return await res.json();
+  }
+
   async function callGeminiDm(playerAction) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}:generateContent?key=${encodeURIComponent(settings.apiKey.trim())}`;
+    const apiKey = settings.apiKey.trim();
     const camp = getCampaignDef(state.campaignId);
     const recent = state.messages.slice(-10).map(m =>
       m.type === 'player' ? `${m.actor || 'Player'}: ${m.text}` :
@@ -2206,16 +2272,48 @@ Respond in vivid, concise mobile-friendly prose (2–3 short paragraphs, **bold*
 Only when game state changes, append ONE single-line tag at the very end:
 [[STATE:{"hpDelta":0,"goldDelta":0,"xpDelta":0,"addItem":"","location":""}]]`;
 
-    const res = await fetch(url, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: sys }] },
-        contents: [{ role: 'user', parts: [{ text: `Recent Log:\n${recent}\n\nAction by ${state.char?.name || 'Player'}: ${playerAction}` }] }],
-        generationConfig: { temperature: 0.85, maxOutputTokens: 540 }
-      })
-    });
-    if (!res.ok) throw new Error(`API ${res.status}`);
-    const data = await res.json();
+    const payload = {
+      system_instruction: { parts: [{ text: sys }] },
+      contents: [{ role: 'user', parts: [{ text: `Recent Log:\n${recent}\n\nAction by ${state.char?.name || 'Player'}: ${playerAction}` }] }],
+      generationConfig: { temperature: 0.85, maxOutputTokens: 540 }
+    };
+
+    let data = null;
+    try {
+      data = await postGeminiGenerate(settings.model || 'gemini-3.8-flash', apiKey, payload);
+    } catch (err) {
+      if (err.status === 404) {
+        // Auto-discover working models for this API key and retry seamlessly
+        const candidates = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+        try {
+          const liveList = await fetchAvailableGeminiModels(apiKey);
+          liveList.forEach(m => { if (!candidates.includes(m)) candidates.push(m); });
+        } catch {}
+        const tried = new Set([normalizeModelId(settings.model)]);
+        let lastErr = err;
+        for (const cand of candidates) {
+          if (tried.has(cand)) continue;
+          tried.add(cand);
+          try {
+            data = await postGeminiGenerate(cand, apiKey, payload);
+            settings.model = cand;
+            if (!Array.from($('modelSelect').options).some(o => o.value === cand)) {
+              const opt = document.createElement('option');
+              opt.value = cand; opt.textContent = `${cand} (Auto-selected)`;
+              $('modelSelect').prepend(opt);
+            }
+            $('modelSelect').value = cand;
+            saveSettings();
+            showToast(`Switched to working model: ${cand}`);
+            break;
+          } catch (e2) { lastErr = e2; }
+        }
+        if (!data) throw lastErr;
+      } else {
+        throw err;
+      }
+    }
+
     let reply = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     const match = reply.match(/\[\[STATE:(\{.*?\})\]\]/s);
     if (match) {
@@ -2425,6 +2523,36 @@ Only when game state changes, append ONE single-line tag at the very end:
     if (net.role === 'guest') sendToHost({ type: 'FREE_DIE', msg }); else addMessage(msg);
   });
   document.querySelectorAll('[data-adv]').forEach(btn => btn.addEventListener('click', () => { diceMode = btn.dataset.adv; document.querySelectorAll('[data-adv]').forEach(b => b.classList.toggle('active', b === btn)); }));
+
+  $('detectModelsBtn').addEventListener('click', async () => {
+    const key = $('apiKeyInput').value.trim();
+    const hint = $('modelDetectHint');
+    if (!key) { showToast('Paste your Gemini API key first'); return; }
+    $('detectModelsBtn').disabled = true;
+    hint.textContent = 'Checking available Gemini models for your API key...';
+    try {
+      const models = await fetchAvailableGeminiModels(key);
+      if (!models.length) {
+        hint.textContent = 'Key responded, but no generateContent Gemini models were listed.';
+      } else {
+        const sel = $('modelSelect');
+        sel.innerHTML = models.map((m, i) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}${i === 0 ? ' (Recommended)' : ''}</option>`).join('');
+        sel.value = models[0];
+        settings.apiKey = key;
+        settings.model = models[0];
+        settings.useAi = true;
+        $('useAiToggle').checked = true;
+        saveSettings();
+        hint.textContent = `Loaded ${models.length} models! Selected ${models[0]}.`;
+        showToast(`Loaded ${models.length} Gemini models!`);
+      }
+    } catch (err) {
+      hint.textContent = `Could not load models: ${err.message}`;
+      showToast('Model check failed');
+    } finally {
+      $('detectModelsBtn').disabled = false;
+    }
+  });
 
   $('saveSettingsBtn').addEventListener('click', () => {
     settings.apiKey = $('apiKeyInput').value.trim();
